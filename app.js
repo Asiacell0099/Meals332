@@ -56,6 +56,7 @@ const ERR = {
   'empty-name': 'اكتب الاسم',
   'bad-number': 'اكتب رقم صحيح (صفر أو أكثر)',
   'leaving-over': 'عدد المغادرين أكثر من عدد الراقدين',
+  'mixed-type': 'الغرفة إما غير سفري (ترجع) أو سفري (ما ترجع) بالوجبة الواحدة، مو الاثنين',
   'qty-locked': 'تم تسجيل تسليم لهذه الغرفة. ما تقدر تغيّر الكمية، عدّل حالة التسليم أول',
   'has-delivery': 'الغرفة استلمت وجبات. ما تقدر تستبعدها',
   'excluded': 'الغرفة مستبعدة من هذه الوجبة',
@@ -177,6 +178,7 @@ const NOT_RECEIVED = ['pending', 'none', 'refused', 'unreachable'];
 
 function planReq(rm, reqT, reqN) {
   if (!Number.isInteger(reqT) || !Number.isInteger(reqN) || reqT < 0 || reqN < 0 || reqT > MAX_QTY || reqN > MAX_QTY) throw new AppError('bad-number');
+  if (reqT > 0 && reqN > 0) throw new AppError('mixed-type');
   const v = view(rm);
   if (rm && v.status !== 'pending') throw new AppError('qty-locked');
   const patch = { reqT, reqN };
@@ -681,7 +683,7 @@ function startListeners() {
     const m = l.find((x) => x.id === 'day'), d = m ? { id: m.dayId, startedAt: m.startedAt, by: m.by } : null;
     const changed = (d && d.id) !== (ST.day && ST.day.id);
     ST.day = d || null;
-    if (changed) { if (typeof WZ !== 'undefined') { WZ.loaded = false; WZ.step = 1; WZ.meal = null; WZ.floors = []; } Object.keys(DRAFT).forEach((k) => delete DRAFT[k]); ST.rm = []; ST.rmMap = {}; ST.fday = []; ST.fdMap = {}; ST.log = []; listenDay(); }
+    if (changed) {  Object.keys(DRAFT).forEach((k) => delete DRAFT[k]); ST.rm = []; ST.rmMap = {}; ST.fday = []; ST.fdMap = {}; ST.log = []; listenDay(); }
     safeRender();
   }));
   if (ST.me.role === 'manager') unsubs.push(S.listen(C.users, [], (l) => { ST.users = l; safeRender(); }));
@@ -693,7 +695,7 @@ function safeRender() {
   pendingRender = false; render();
 }
 const TABS = {
-  manager: [['wiz', 'تشغيل اليوم'], ['dash', 'اللوحة'], ['today', 'اليوم'], ['setup', 'الطوابق والغرف'], ['reports', 'التقارير'], ['users', 'المستخدمون'], ['log', 'السجل']],
+  manager: [['dash', 'اللوحة'], ['today', 'اليوم'], ['setup', 'الطوابق والغرف'], ['reports', 'التقارير'], ['users', 'المستخدمون'], ['log', 'السجل']],
   kitchen: [['kitchen', 'التحضير'], ['reports', 'التقارير'], ['log', 'السجل']],
   distributor: [['dist', 'التوزيع'], ['unret', 'غير سفري لم يرجع']]
 };
@@ -808,6 +810,8 @@ VIEWS.dash = () => {
   return h;
 };
 
+const tyOf = (key, v) => { const d = DRAFT['ty' + key]; return d || (v.reqN > 0 && v.reqT === 0 ? 'N' : 'T'); };
+const tySeg = (key, cur, dis) => '<div class="seg two"><button type="button" class="' + (cur === 'T' ? 'on ok' : '') + '" data-ty="T" data-tk="' + key + '"' + (dis ? ' disabled' : '') + '>غير سفري (ترجع)</button><button type="button" class="' + (cur === 'N' ? 'on warn' : '') + '" data-ty="N" data-tk="' + key + '"' + (dis ? ' disabled' : '') + '>سفري (ما ترجع)</button></div>';
 VIEWS.today = () => {
   if (!ST.floors.length) return '<div class="empty">أضف الطوابق والغرف أول</div>';
   const fid = ST.floor, rooms = roomsOf(fid), d = fdOf(fid);
@@ -815,7 +819,7 @@ VIEWS.today = () => {
   h += '<div class="card"><h3>بيانات الطابق اليوم (معلومات إدارية فقط)</h3><div class="grid2"><label>الراقدين حالياً' + numIn('inp' + fid, d.inpatients) + '</label><label>المغادرين قبل الغداء' + numIn('lv' + fid, d.leaving) + '</label></div><button class="btn primary" type="button" id="saveFd">حفظ</button>' +
     (d.byName ? '<div class="muted sm">آخر تعديل: ' + esc(d.byName) + ' · ' + fmtTime(d.ts) + '</div>' : '') + '</div>';
   h += '<h3>كميات الوجبات (تُدخل يدوياً)</h3>' + mealTabs();
-  h += '<div class="card"><b>تطبيق كمية على كل غرف الطابق</b><div class="grid2"><label>غير سفري' + numIn('bT', '0') + '</label><label>سفري' + numIn('bN', '0') + '</label></div><button class="btn" type="button" id="bulkReq">تطبيق على الغرف غير المستبعدة</button></div>';
+  h += '<div class="card"><b>تطبيق كمية على كل غرف الطابق</b>' + tySeg('bulk', tyOf('bulk', { reqT: 1, reqN: 0 })) + '<label>العدد لكل غرفة' + numIn('bq', '1') + '</label><button class="btn" type="button" id="bulkReq">تطبيق على الغرف غير المستبعدة</button></div>';
   h += '<input class="search" id="roomSearch" placeholder="بحث عن غرفة" data-d="rs" value="' + esc(dv('rs', '')) + '">';
   const q = normDigits(dv('rs', '')).trim();
   const t = allCounted(ST.meal, fid);
@@ -824,7 +828,7 @@ VIEWS.today = () => {
   rooms.filter((r) => !q || normDigits(r.number).indexOf(q) >= 0).forEach((r) => {
     const rm = rmOf(r.id, ST.meal), v = view(rm), locked = v.status !== 'pending', k = r.id + ST.meal;
     h += '<div class="room' + (v.excluded ? ' ex' : '') + '"><div class="rh"><b>غرفة ' + esc(r.number) + '</b>' + (v.excluded ? '<span class="badge plain">مستبعدة' + (v.reason ? ': ' + esc(v.reason) : '') + '</span>' : badge(v.status)) + '</div>';
-    if (!v.excluded) h += '<div class="grid2"><label>غير سفري' + numIn('T' + k, v.reqT, locked ? 'disabled' : '') + '</label><label>سفري' + numIn('N' + k, v.reqN, locked ? 'disabled' : '') + '</label></div>';
+    if (!v.excluded) h += tySeg(k, tyOf(k, v), locked) + '<label>العدد' + numIn('q' + k, Math.max(v.reqT, v.reqN), locked ? 'disabled' : '') + '</label>';
     h += '<div class="row">' + (!v.excluded && !locked ? '<button class="btn primary grow" type="button" data-save="' + r.id + '">حفظ</button>' : '') +
       '<button class="btn grow" type="button" data-ex="' + r.id + '">' + (v.excluded ? 'إعادة التفعيل' : 'الغرفة لا تريد ' + MEAL_AR[ST.meal]) + '</button></div></div>';
   });
@@ -882,13 +886,14 @@ document.addEventListener('click', async (e) => {
     const ok = await run(el, () => OPS.setFloorDay(d, fid, toInt(dv('inp' + fid, fdOf(fid).inpatients)), toInt(dv('lv' + fid, fdOf(fid).leaving))), 'تم الحفظ');
     if (ok) { delete DRAFT['inp' + fid]; delete DRAFT['lv' + fid]; render(); }
   } else if (el.dataset.save) {
-    const rid = el.dataset.save, k = rid + ST.meal, rm = rmOf(rid, ST.meal), v = view(rm);
-    const ok = await run(el, () => OPS.setReq(d, fid, rid, ST.meal, toInt(dv('T' + k, v.reqT)), toInt(dv('N' + k, v.reqN))), 'تم حفظ الكمية');
-    if (ok) { delete DRAFT['T' + k]; delete DRAFT['N' + k]; render(); }
+    const rid = el.dataset.save, k = rid + ST.meal, v = view(rmOf(rid, ST.meal)), ty = tyOf(k, v), q = toInt(dv('q' + k, Math.max(v.reqT, v.reqN)));
+    const ok = await run(el, () => OPS.setReq(d, fid, rid, ST.meal, ty === 'T' ? q : 0, ty === 'N' ? q : 0), 'تم حفظ الكمية');
+    if (ok) { delete DRAFT['q' + k]; delete DRAFT['ty' + k]; render(); }
+  } else if (el.dataset.ty) { DRAFT['ty' + el.dataset.tk] = el.dataset.ty; render();
   } else if (el.id === 'bulkReq') {
-    const T = toInt(dv('bT', 0)), N = toInt(dv('bN', 0));
-    if (isNaN(T) || isNaN(N)) return toast(ERR['bad-number'], 'bad');
-    if (!(await confirmBox({ title: 'تطبيق على كل الغرف', text: 'غير سفري ' + T + ' وسفري ' + N + ' لكل غرفة غير مستبعدة ولم يُسجل لها تسليم، بطابق ' + esc(floorName(fid)) + ' (' + MEAL_AR[ST.meal] + ').', ok: 'تطبيق' }))) return;
+    const bq = toInt(dv('bq', 1)), bt = tyOf('bulk', { reqT: 1, reqN: 0 }), T = bt === 'T' ? bq : 0, N = bt === 'N' ? bq : 0;
+    if (isNaN(bq)) return toast(ERR['bad-number'], 'bad');
+    if (!(await confirmBox({ title: 'تطبيق على كل الغرف', text: (T ? 'غير سفري (ترجع) ' + T : 'سفري (ما ترجع) ' + N) + ' لكل غرفة غير مستبعدة ولم يُسجل لها تسليم، بطابق ' + esc(floorName(fid)) + ' (' + MEAL_AR[ST.meal] + ').', ok: 'تطبيق' }))) return;
     await run(el, async () => {
       let n = 0;
       for (const r of roomsOf(fid)) { const v = view(rmOf(r.id, ST.meal)); if (v.excluded || v.status !== 'pending') continue; await OPS.setReq(d, fid, r.id, ST.meal, T, N); n++; }
@@ -978,7 +983,7 @@ VIEWS.kitchen = () => {
     const v = view(rmOf(r.id, ST.meal)), k = 'p' + r.id + ST.meal;
     if (v.excluded) { h += '<div class="room ex"><div class="rh"><b>غرفة ' + esc(r.number) + '</b><span class="badge plain">مستبعدة' + (v.reason ? ': ' + esc(v.reason) : '') + '</span></div></div>'; return; }
     h += '<div class="room"><div class="rh"><b>غرفة ' + esc(r.number) + '</b><span class="sm">مطلوب ' + v.req + ' (غير سفري ' + v.reqT + ' / سفري ' + v.reqN + ')</span></div>';
-    if (v.req > 0 && canPrep()) h += '<div class="grid2"><label>جُهّز غير سفري' + numIn('T' + k, v.prepT) + '</label><label>جُهّز سفري' + numIn('N' + k, v.prepN) + '</label></div><div class="row"><button class="btn primary grow" type="button" data-prep="' + r.id + '">حفظ التجهيز</button><button class="btn grow" type="button" data-prepall="' + r.id + '">جُهّز الكل</button></div>';
+    if (v.req > 0 && canPrep()) h += '<div class="grid2">' + (v.reqT > 0 ? '<label>جُهّز غير سفري (ترجع)' + numIn('T' + k, v.prepT) + '</label>' : '') + (v.reqN > 0 ? '<label>جُهّز سفري (ما ترجع)' + numIn('N' + k, v.prepN) + '</label>' : '') + '</div><div class="row"><button class="btn primary grow" type="button" data-prep="' + r.id + '">حفظ التجهيز</button><button class="btn grow" type="button" data-prepall="' + r.id + '">جُهّز الكل</button></div>';
     else h += '<div class="sm muted">جُهّز: غير سفري ' + v.prepT + ' / سفري ' + v.prepN + '</div>';
     h += '</div>';
   });
@@ -1046,7 +1051,7 @@ function deliverSheet(fid, rid, meal) {
   openSheet(sheetHead('غرفة ' + r.number + ' · ' + MEAL_AR[meal]) +
     '<div class="qty"><span>مطلوب <b>' + v.req + '</b></span><span>غير سفري <b>' + v.reqT + '</b></span><span>سفري <b>' + v.reqN + '</b></span></div><div>الحالة الحالية: ' + badge(v.status) + '</div>' +
     '<div class="stack">' + sb('full', 'تم الاستلام بالكامل') + sb('none', 'لم يتم الاستلام') + sb('refused', 'رفضت الغرفة استلام الطعام') + sb('notwant', 'الغرفة لا تريد الطعام') + sb('unreachable', 'لم يتم الوصول إلى الغرفة') + sb('empty', 'الغرفة فارغة') + '</div>' +
-    '<div class="card"><b>استلام جزئي</b><div class="grid2"><label>غير سفري مسلّم<input class="num" id="pT" inputmode="numeric" value="' + v.delT + '"></label><label>سفري مسلّم<input class="num" id="pN" inputmode="numeric" value="' + v.delN + '"></label></div><button class="btn warn big" type="button" data-st="partial">تسجيل استلام جزئي</button></div>' +
+    '<div class="card"><b>استلام جزئي</b><div class="grid2">' + (v.reqT > 0 ? '<label>غير سفري (ترجع) مسلّم<input class="num" id="pT" inputmode="numeric" value="' + v.delT + '"></label>' : '<input type="hidden" id="pT" value="0">') + (v.reqN > 0 ? '<label>سفري (ما ترجع) مسلّم<input class="num" id="pN" inputmode="numeric" value="' + v.delN + '"></label>' : '<input type="hidden" id="pN" value="0">') + '</div><button class="btn warn big" type="button" data-st="partial">تسجيل استلام جزئي</button></div>' +
     '<label>ملاحظات<input id="dNote" value="' + esc(v.note) + '"></label>' +
     (v.status !== 'pending' ? '<button class="btn danger big" type="button" data-st="reset">تراجع (إرجاع لبانتظار التسليم)</button>' : '')); wireSheet();
   Array.prototype.forEach.call($('sheetBody').querySelectorAll('[data-st]'), (b) => b.addEventListener('click', async () => {
@@ -1083,141 +1088,6 @@ function returnSheet(fid, rid, meal) {
   draw();
 }
 /* =====================================================================
-   «تشغيل اليوم»: مراحل متسلسلة للمدير
-   1 الوجبة ← 2 عدد الطوابق ← 3 الطوابق وعدد المرضى ← 4 الغرف
-   ← 5 التسليم ← 6 انتظار الإرجاع ← 7 الإرجاع ← 8 الطباعة والإنهاء
-   كل غرفة مختارة = صينية «غير سفري» وحدة (ترجع للمطبخ). ما في حساب تلقائي.
-   ===================================================================== */
-const WSTEPS = ['الوجبة', 'عدد الطوابق', 'الطوابق والمرضى', 'الغرف', 'التسليم', 'انتظار الإرجاع', 'الإرجاع', 'الإنهاء'];
-const WZ = { step: 1, meal: null, n: 1, floors: [], fl: null, loaded: false };
-const wzKey = () => 'hm-wz-' + dayId();
-function wzSave() { try { localStorage.setItem(wzKey(), JSON.stringify({ step: WZ.step, meal: WZ.meal, n: WZ.n, floors: WZ.floors })); } catch (e) {} }
-function wzLoad() {
-  if (WZ.loaded || !dayId()) return; WZ.loaded = true;
-  try { const o = JSON.parse(localStorage.getItem(wzKey()) || 'null'); if (o && o.meal) { WZ.step = o.step || 1; WZ.meal = o.meal; WZ.n = o.n || 1; WZ.floors = (o.floors || []).slice(); ST.meal = o.meal; } } catch (e) {}
-}
-function wzReset() { WZ.step = 1; WZ.meal = null; WZ.floors = []; WZ.n = 1; WZ.fl = null; wzSave(); }
-const wzNat = (a, b) => natural(floorName(a.floorId) + ' ' + roomOf(a.roomId).number, floorName(b.floorId) + ' ' + roomOf(b.roomId).number);
-function wzRooms() {
-  return ST.rm.filter((x) => x.meal === WZ.meal && !x.excluded && roomOf(x.roomId) && WZ.floors.indexOf(x.floorId) >= 0 && view(x).req > 0).sort(wzNat);
-}
-const isDelivered = (x) => { const v = view(x); return v.delT > 0 && (v.status === 'full' || v.status === 'partial'); };
-const isReturned = (x) => { const v = view(x); return v.delT > 0 && v.retT >= v.delT; };
-function wzState() {
-  const rooms = wzRooms(), pending = rooms.filter((x) => view(x).status === 'pending'), deliv = rooms.filter(isDelivered);
-  const notRecv = rooms.filter((x) => view(x).status !== 'pending' && !isDelivered(x));
-  const returned = deliv.filter(isReturned), waiting = deliv.filter((x) => !isReturned(x));
-  const eating = waiting.filter((x) => x.eating);
-  return { rooms, pending, deliv, notRecv, returned, waiting, eating, complete: rooms.length > 0 && pending.length === 0 && waiting.length === 0 };
-}
-const byFloor = (list, fn) => {
-  const ids = WZ.floors.slice().sort((a, b) => ST.floors.findIndex((f) => f.id === a) - ST.floors.findIndex((f) => f.id === b));
-  return ids.map((fid) => { const l = list.filter((x) => x.floorId === fid); return l.length ? '<h4>' + esc(floorName(fid)) + ' <span class="muted sm">(' + l.length + ')</span></h4><div class="rooms">' + l.map(fn).join('') + '</div>' : ''; }).join('');
-};
-
-VIEWS.wiz = () => {
-  wzLoad();
-  if (!ST.floors.length) return '<div class="empty">أضف الطوابق والغرف أول من تبويب «الطوابق والغرف»</div>';
-  const st = wzState();
-  let h = '<div class="steps">' + WSTEPS.map((s, i) => '<span class="stp' + (i + 1 === WZ.step ? ' on' : i + 1 < WZ.step ? ' done' : '') + '">' + (i + 1) + '</span>').join('') + '</div><h2 class="wt">المرحلة ' + WZ.step + ' من 8: ' + WSTEPS[WZ.step - 1] + (WZ.meal && WZ.step > 1 ? ' · ' + MEAL_AR[WZ.meal] : '') + '</h2>';
-  if (WZ.step === 1) {
-    h += '<p class="muted">اختر الوجبة اللي تشتغل عليها هسه</p><div class="stack">' + MEALS.map((m) => '<button class="btn big mealbtn' + (WZ.meal === m ? ' primary' : '') + '" type="button" data-wmeal="' + m + '">' + MEAL_AR[m] + '</button>').join('') + '</div>';
-  } else if (WZ.step === 2) {
-    h += '<p class="muted">شكد طابق مفتوح لهذي الوجبة؟ (عندك ' + ST.floors.length + ' طابق)</p><div class="stepper"><button class="btn big" type="button" data-wn="-1">−</button><b>' + WZ.n + '</b><button class="btn big" type="button" data-wn="1">+</button></div>';
-  } else if (WZ.step === 3) {
-    h += '<p class="muted">اختر <b>' + WZ.n + '</b> طوابق (مختار ' + WZ.floors.length + ') واكتب عدد المرضى اللي يندزلهم أكل بكل طابق</p><div class="rooms">' +
-      ST.floors.map((f) => {
-        const on = WZ.floors.indexOf(f.id) >= 0, fd = ST.fdMap[fdKey(dayId(), f.id)] || {};
-        return '<div class="room' + (on ? ' selr' : '') + '"><div class="rh"><b>' + esc(f.name) + '</b><button class="btn' + (on ? ' primary' : '') + '" type="button" data-wfl="' + f.id + '">' + (on ? '✓ مختار' : 'اختيار') + '</button></div>' +
-          (on ? '<label>عدد المرضى اللي يندزلهم أكل' + numIn('snd' + f.id + WZ.meal, fd['send_' + WZ.meal] != null ? fd['send_' + WZ.meal] : '') + '</label>' : '') + '</div>';
-      }).join('') + '</div>';
-  } else if (WZ.step === 4) {
-    if (!WZ.fl || WZ.floors.indexOf(WZ.fl) < 0) WZ.fl = WZ.floors[0];
-    const fl = ST.floors.filter((f) => WZ.floors.indexOf(f.id) >= 0);
-    h += '<p class="muted">اضغط على أرقام الغرف اللي تريد تندز لها أكل</p><div class="chips">' + fl.map((f) => '<button type="button" class="chip' + (WZ.fl === f.id ? ' on' : '') + '" data-wfc="' + f.id + '">' + esc(f.name) + '</button>').join('') + '</div>';
-    const fd = ST.fdMap[fdKey(dayId(), WZ.fl)] || {}, sel = roomsOf(WZ.fl).filter((r) => { const v = view(rmOf(r.id, WZ.meal)); return v.req > 0 && !v.excluded; }).length;
-    h += '<div class="muted sm">مرضى الطابق: ' + (fd['send_' + WZ.meal] != null ? fd['send_' + WZ.meal] : '—') + ' · الغرف المختارة: <b>' + sel + '</b></div><div class="map">' +
-      roomsOf(WZ.fl).map((r) => { const v = view(rmOf(r.id, WZ.meal)); const on = v.req > 0 && !v.excluded; return '<button type="button" class="tile' + (on ? ' sel' : '') + '" data-wroom="' + r.id + '"' + (v.excluded ? ' disabled' : '') + '>' + esc(r.number) + (v.excluded ? '<i>مستبعدة</i>' : '') + '</button>'; }).join('') + '</div>';
-    if (!roomsOf(WZ.fl).length) h += '<div class="empty">ماكو غرف بهذا الطابق</div>';
-  } else if (WZ.step === 5) {
-    h += '<div class="stats">' + stat('بانتظار التسليم', st.pending.length, st.pending.length ? 'warnc' : '') + stat('تم التسليم', st.deliv.length, 'okc') + stat('لم تستلم', st.notRecv.length) + '</div>';
-    h += st.pending.length ? byFloor(st.pending, (x) => '<div class="room big"><div class="rh"><b class="rn">غرفة ' + esc(roomOf(x.roomId).number) + '</b>' + badge('pending') + '</div><div class="row"><button class="btn ok big grow" type="button" data-wdel="' + x.id + '">تم التسليم</button><button class="btn big grow" type="button" data-wno="' + x.id + '">لم تستلم</button></div></div>') : '<div class="alert ok">✓ كل الغرف انعالجت</div>';
-    if (st.notRecv.length) h += '<h4>غرف لم تستلم</h4><div class="rooms">' + st.notRecv.map((x) => '<div class="room"><div class="rh"><b>' + esc(floorName(x.floorId)) + ' / ' + esc(roomOf(x.roomId).number) + '</b>' + badge(view(x).status) + '</div><button class="btn" type="button" data-wundo="' + x.id + '">تراجع</button></div>').join('') + '</div>';
-  } else if (WZ.step === 6) {
-    h += '<p class="muted">الغرف اللي تسلّمت وتنتظر رجوع الصواني (' + st.waiting.length + ')</p>';
-    h += st.waiting.length ? byFloor(st.waiting, (x) => '<div class="room"><div class="rh"><b>غرفة ' + esc(roomOf(x.roomId).number) + '</b><span class="badge ' + (x.eating ? 'warn' : 'plain') + '">' + (x.eating ? 'لم يكمل الأكل بعد' : 'بانتظار الإرجاع') + '</span></div><div class="sm muted">سُلّمت ' + fmtTime(x.ts) + '</div></div>') : '<div class="alert ok">✓ ماكو صواني بانتظار الرجوع</div>';
-    if (st.pending.length) h += '<div class="alert">⚠ باقي ' + st.pending.length + ' غرفة ما سُلّمت بعد (المرحلة 5)</div>';
-  } else if (WZ.step === 7) {
-    h += '<p class="muted">سجّل حالة الإرجاع لكل غرفة تسلّمت</p>';
-    h += st.deliv.length ? byFloor(st.deliv, (x) => { const r = isReturned(x), e = !r && x.eating; return '<div class="room big"><div class="rh"><b class="rn">غرفة ' + esc(roomOf(x.roomId).number) + '</b></div><div class="seg"><button type="button" class="' + (!r && !e ? 'on bad' : '') + '" data-wret="' + x.id + '" data-s="no">لم يتم الإرجاع</button><button type="button" class="' + (r ? 'on ok' : '') + '" data-wret="' + x.id + '" data-s="yes">تم الإرجاع</button><button type="button" class="' + (e ? 'on warn' : '') + '" data-wret="' + x.id + '" data-s="eat">لم يكمل الأكل بعد</button></div></div>'; }) : '<div class="empty">ماكو غرف تسلّمت</div>';
-    if (st.complete) h += '<div class="alert ok">✓ اكتملت كل الغرف</div>';
-  } else {
-    const nTot = st.rooms.length;
-    h += '<div class="stats">' + stat('الغرف', nTot) + stat('تم التسليم', st.deliv.length, 'okc') + stat('لم تستلم', st.notRecv.length) + stat('رجعت صواني', st.returned.length, 'okc') + stat('لم ترجع', st.waiting.length, st.waiting.length ? 'badc' : '') + '</div>';
-    if (st.pending.length || st.waiting.length) h += '<div class="alert">⚠ ' + (st.pending.length ? st.pending.length + ' غرفة ما سُلّمت. ' : '') + (st.waiting.length ? st.waiting.length + ' غرفة صواني ما رجعت.' : '') + '</div>';
-    h += '<div class="stack"><button class="btn primary big" type="button" id="wPrint">طباعة / حفظ PDF</button><button class="btn danger fill big" type="button" id="endDay">إنهاء العمل وبدء يوم جديد</button><button class="btn big" type="button" id="wNew">بدء وجبة أخرى</button></div>';
-  }
-  h += '<div class="wbar">' + (WZ.step > 1 ? '<button class="btn grow" type="button" data-wgo="-1">رجوع</button>' : '') + (WZ.step === 7 ? '<button class="btn grow" type="button" data-wgo="skip">تخطي</button>' : '') + (WZ.step < 8 ? '<button class="btn primary grow" type="button" data-wgo="1">التالي</button>' : '') + '</div>';
-  return h;
-};
-
-function wzGo(n) { WZ.step = n; wzSave(); render(); window.scrollTo(0, 0); }
-async function wzNext(btn) {
-  const d = dayId(), st = wzState();
-  if (WZ.step === 1) { if (!WZ.meal) return toast('اختر الوجبة', 'bad'); }
-  else if (WZ.step === 3) {
-    if (WZ.floors.length !== WZ.n) return toast('لازم تختار ' + WZ.n + ' طوابق بالضبط', 'bad');
-    const vals = WZ.floors.map((f) => toInt(dv('snd' + f + WZ.meal, '')));
-    if (vals.some((v) => isNaN(v))) return toast('اكتب عدد المرضى لكل طابق مختار', 'bad');
-    const ok = await run(btn, async () => {
-      for (let i = 0; i < ST.floors.length; i++) { const f = ST.floors[i], k = WZ.floors.indexOf(f.id); if (k >= 0) await OPS.setFloorSend(d, f.id, WZ.meal, vals[k], true); else if ((ST.fdMap[fdKey(d, f.id)] || {})['open_' + WZ.meal]) await OPS.setFloorSend(d, f.id, WZ.meal, 0, false); }
-    });
-    if (!ok) return;
-  } else if (WZ.step === 4) { if (!wzRooms().length) return toast('اختر غرفة وحدة على الأقل', 'bad'); }
-  else if (WZ.step === 5 && st.pending.length && !(await confirmBox({ title: 'غرف بلا تسليم', text: 'باقي ' + st.pending.length + ' غرفة ما سُلّمت. تتابع؟', ok: 'متابعة' }))) return;
-  wzGo(WZ.step + 1);
-}
-
-document.addEventListener('click', async (e) => {
-  if (!ST.me || ST.me.role !== 'manager' || ST.tab !== 'wiz') return;
-  const el = e.target.closest('button'); if (!el) return; const d = dayId();
-  if (el.dataset.wmeal) {
-    WZ.meal = el.dataset.wmeal; ST.meal = WZ.meal;
-    WZ.floors = ST.floors.filter((f) => (ST.fdMap[fdKey(d, f.id)] || {})['open_' + WZ.meal]).map((f) => f.id);
-    WZ.n = Math.max(1, Math.min(ST.floors.length, WZ.floors.length || 1)); wzGo(2);
-  } else if (el.dataset.wn) { WZ.n = Math.max(1, Math.min(ST.floors.length, WZ.n + Number(el.dataset.wn))); if (WZ.floors.length > WZ.n) WZ.floors = WZ.floors.slice(0, WZ.n); wzSave(); render(); }
-  else if (el.dataset.wfl) { const i = WZ.floors.indexOf(el.dataset.wfl); if (i >= 0) WZ.floors.splice(i, 1); else if (WZ.floors.length < WZ.n) WZ.floors.push(el.dataset.wfl); else toast('اخترت ' + WZ.n + ' طوابق. شيل واحد أول', 'bad'); wzSave(); render(); }
-  else if (el.dataset.wfc) { WZ.fl = el.dataset.wfc; render(); }
-  else if (el.dataset.wroom) {
-    const rid = el.dataset.wroom, v = view(rmOf(rid, WZ.meal)), on = v.req > 0;
-    await run(null, () => OPS.setReq(d, WZ.fl, rid, WZ.meal, on ? 0 : 1, 0));
-  } else if (el.dataset.wdel) {
-    const x = ST.rmMap[el.dataset.wdel]; await run(el, () => OPS.deliver(d, x.floorId, x.roomId, x.meal, 'full', 0, 0, ''), 'تم التسليم');
-  } else if (el.dataset.wno) {
-    const x = ST.rmMap[el.dataset.wno], opt = [['none', 'لم يتم الاستلام'], ['refused', 'رفضت الغرفة'], ['notwant', 'الغرفة لا تريد الطعام'], ['unreachable', 'لم يتم الوصول إلى الغرفة'], ['empty', 'الغرفة فارغة']];
-    openSheet(sheetHead('غرفة ' + roomOf(x.roomId).number + ': ليش ما استلمت؟') + '<div class="stack">' + opt.map((o) => '<button class="btn big" type="button" data-st="' + o[0] + '">' + o[1] + '</button>').join('') + '</div>'); wireSheet();
-    Array.prototype.forEach.call($('sheetBody').querySelectorAll('[data-st]'), (b) => b.addEventListener('click', async () => { if (await run(b, () => OPS.deliver(d, x.floorId, x.roomId, x.meal, b.dataset.st, 0, 0, ''), 'تم التسجيل')) closeSheet(); }));
-  } else if (el.dataset.wundo) {
-    const x = ST.rmMap[el.dataset.wundo]; await run(el, () => OPS.deliver(d, x.floorId, x.roomId, x.meal, 'reset', 0, 0, ''), 'تم التراجع');
-  } else if (el.dataset.wret) {
-    const x = ST.rmMap[el.dataset.wret], s = el.dataset.s, v = view(x);
-    const ok = await run(null, async () => {
-      if (s === 'yes') { if (x.eating) await OPS.setEating(d, x.floorId, x.roomId, x.meal, false); if (v.outT > 0) await OPS.returnTrays(d, x.floorId, x.roomId, x.meal, v.outT, newId('l')); }
-      else { if (v.retT > 0) await OPS.undoReturn(d, x.floorId, x.roomId, x.meal); await OPS.setEating(d, x.floorId, x.roomId, x.meal, s === 'eat'); }
-    });
-    if (ok) setTimeout(() => { if (WZ.step === 7 && wzState().complete) { toast('اكتملت كل الغرف', 'ok'); wzGo(8); } }, 350);
-  } else if (el.dataset.wgo) {
-    const g = el.dataset.wgo;
-    if (g === '-1') wzGo(WZ.step - 1);
-    else if (g === 'skip') { const st = wzState(); if (!st.complete && !(await confirmBox({ title: 'تخطي الإرجاع', text: 'فيه صواني ما رجعت أو غرف ما اكتملت. تتخطى للطباعة والإنهاء؟', ok: 'تخطي' }))) return; wzGo(8); }
-    else await wzNext(el);
-  } else if (el.id === 'wNew') { wzReset(); render(); }
-  else if (el.id === 'wPrint') {
-    const st = wzState(), r = buildReport(WZ.meal);
-    printHtml('<h1>تقرير ' + esc(MEAL_AR[WZ.meal]) + '</h1><div class="pm">' + esc(reportMeta()) + '</div><div class="pm">الغرف: ' + st.rooms.length + ' · تم التسليم: ' + st.deliv.length + ' · لم تستلم: ' + st.notRecv.length + ' · رجعت صواني: ' + st.returned.length + ' · لم ترجع: ' + st.waiting.length + '</div>' + tableHtml(r));
-  }
-});
-/* =====================================================================
    التقارير (يوم العمل الحالي فقط) + طباعة + تصدير Excel (xlsx حقيقي)
    ===================================================================== */
 const REPORTS = [
@@ -1236,13 +1106,13 @@ function buildReport(type) {
   const live = ST.rm.filter((x) => roomOf(x.roomId));
   const act = live.filter((x) => !x.excluded && view(x).req > 0);
   if (MEALS.indexOf(type) >= 0) {
-    cols = ['الطابق', 'الغرفة', 'غير سفري مطلوب', 'سفري مطلوب', 'المطلوب', 'المجهز', 'المسلّم', 'المتبقي', 'الحالة', 'العامل', 'الوقت'];
-    sortRm(live.filter((x) => x.meal === type && (view(x).req > 0 || x.excluded))).forEach((x) => {
+    cols = ['الطابق', 'الغرفة', 'غير سفري مطلوب', 'المسلّم', 'المتبقي', 'الحالة', 'العامل', 'الوقت'];
+    sortRm(live.filter((x) => x.meal === type && (view(x).reqT > 0 || x.excluded))).forEach((x) => {
       const v = view(x);
-      rows.push([floorName(x.floorId), roomName(x), x.excluded ? 0 : v.reqT, x.excluded ? 0 : v.reqN, x.excluded ? 0 : v.req, v.prep, v.del, x.excluded ? 0 : v.rem, x.excluded ? 'مستبعدة' + (v.reason ? ': ' + v.reason : '') : lab(x), x.byName || '', fmtTime(x.ts)]);
+      rows.push([floorName(x.floorId), roomName(x), x.excluded ? 0 : v.reqT, v.delT, x.excluded ? 0 : Math.max(0, v.reqT - v.delT), x.excluded ? 'مستبعدة' + (v.reason ? ': ' + v.reason : '') : lab(x), x.byName || '', fmtTime(x.ts)]);
     });
     const t = sum(live.filter((x) => x.meal === type));
-    foot = ['الإجمالي', '', t.reqT, t.reqN, t.req, t.prep, t.del, t.rem, '', '', ''];
+    foot = ['الإجمالي', '', t.reqT, t.delT, Math.max(0, t.reqT - t.delT), '', '', ''];
   } else if (type === 'byfloor') {
     cols = ['الطابق', 'الوجبة', 'الراقدين', 'المغادرين', 'المطلوب', 'المجهز', 'الموزع', 'المستلم', 'المتبقي', 'غير سفري لم يرجع', 'سفري موزع'];
     ST.floors.forEach((f) => MEALS.forEach((m) => { const t = allCounted(m, f.id), d = fdOf(f.id); rows.push([f.name, MEAL_AR[m], d.inpatients, d.leaving, t.req, t.prep, t.del, t.recv, t.rem, t.outT, t.delN]); }));
